@@ -5,7 +5,7 @@
 Este repositório é o roteiro que usamos para auditar e endurecer um sistema real em produção: painel administrativo,
 páginas públicas para clientes (links enviados por WhatsApp), pagamentos por Pix e cartão, contratos com assinatura
 digital, envio de mensagens, arquivos privados e permissões por funcionário. Em duas semanas de trabalho achamos e
-fechamos **mais de 40 tipos de falha**, de "qualquer pessoa lê todos os clientes" até "um link de recibo vira chave
+fechamos **dezenas de tipos de falha** (o catálogo tem hoje **78 classes**), de "qualquer pessoa lê todos os clientes" até "um link de recibo vira chave
 para a base inteira". Tudo o que aprendemos está aqui, explicado para quem não é técnico e com o código pronto para
 quem é.
 
@@ -53,6 +53,13 @@ Exemplos reais do que achamos (todos corrigidos), para você ter ideia do que pr
 - Nome de cliente com HTML que virava código dentro do contrato (XSS).
 - Chave de API de terceiro no código do site, e uma página "de desenvolvedor" esquecida que trocava o banco usado.
 
+**Rodada de 18/12/2026 (a mais recente)**
+- O código do link de assinatura era legível por todo funcionário; com o CPF que ele também vê, dava para **assinar no lugar do cliente**.
+- A chave do número de WhatsApp da empresa morava numa coluna de configuração que a equipe lia, e quem editava podia trocar o endereço do servidor para levar a chave embora.
+- A desistência de um passageiro era feita em vários pedidos da tela: chamar um pedaço sozinho dava R$ 1.000,00 de crédito **sem tirar o passageiro** da viagem.
+- A transferência aceitava passeio a R$ 0,00 vindo da tela e transformava R$ 450,00 pagos em crédito.
+- Uma trava nova de segurança quebrou o botão "Usar crédito" do próprio sistema (só a prova do caminho legítimo pega isso).
+
 **Processo**
 - Correções feitas direto no painel que sumiram na cópia do banco.
 - Chave de serviço no histórico do git.
@@ -61,6 +68,24 @@ Exemplos reais do que achamos (todos corrigidos), para você ter ideia do que pr
 
 Para cada um, o guia explica **em palavras simples**, mostra **como achar**, **como corrigir** (com código),
 **como confirmar** e **a armadilha** que pegamos no caminho.
+
+### Novidades (18/12/2026)
+
+Uma varredura real (73 achados, 7 lotes de correção, várias conversas de IA trabalhando juntas) entrou no guia:
+- **13 classes novas no catálogo** (grupo G, de 65 para **78**): código de link de assinatura legível pela equipe,
+  link guardado inteiro numa fila de envio, segredo dentro de coluna de configuração, política de UPDATE larga em
+  documento assinado, visão gravável que roda como dono, operação de dinheiro em vários pedidos, preço vindo da tela,
+  trava nova que quebra um caminho legítimo, `../` em caminho de arquivo, botão injetado por nome de cliente, contador
+  de tentativas sem trava de linha, documento que entra na fila de envio antes da operação confirmar, e funções
+  `security invoker` que dão resultado diferente conforme quem chama.
+- **Método de trabalho** (Parte 10 do guia): varredura → fichas em português com exemplo → triagem com o dono → lotes
+  → **prova SQL que falha antes e passa depois** → conta estragada de propósito → revisão independente → produção
+  com leitura de volta → documentação. Inclui como registrar **risco aceito** e como várias conversas trabalham juntas.
+- **Scripts novos:** `montar_prova.py` e `modelo-prova.sql` (a prova com usuários de mentira, que termina em exceção
+  e desfaz tudo) e `trava-colunas-com-grant.test.ts` (teste que lê as migrações e barra coluna nova sem permissão ou
+  liberação da tabela inteira).
+- **Consultas e padrões novos** (`consultas.sql` §16 a §22, `padroes-correcao.sql` §13 a §17) e **peças de front**
+  (`pecas-de-codigo.md` §14 a §19: pedir o link na hora, abrir a aba antes de esperar, marcador na fila).
 
 ### Vazamento pelo navegador (F12)
 
@@ -163,11 +188,12 @@ skills/auditoria-seguranca/
 ├── SKILL.md                     ← roteiro que a IA segue
 ├── GUIA_COMPLETO.md             ← o guia (9 partes):
 │                                   1 conceitos para leigos · 2 as 20 regras de ouro · 3 roteiro da auditoria
-│                                   4 catálogo de ~45 falhas (achar / corrigir / confirmar / armadilha)
+│                                   4 catálogo de 78 falhas (achar / corrigir / confirmar / armadilha)
 │                                   5 publicar sem quebrar · 6 padrões aprovados · 7 incidentes reais
 │                                   8 checklist final · 9 vazamento pelo navegador (F12)
+│                                   10 método: da varredura à prova (rodada de 18/12/2026)
 ├── referencias/
-│   ├── consultas.sql            ← diagnóstico do banco (só leitura)
+│   ├── consultas.sql            ← diagnóstico do banco (só leitura; §16 a §22: colunas, jsonb, UPDATE, visões, PUBLIC)
 │   ├── padroes-correcao.sql     ← modelos de migration (fechar função, policies, storage, travas, verificação)
 │   ├── pecas-de-codigo.md       ← código pronto: autorização, link assinado, CORS, IP e limites,
 │   │                               HTML seguro, links seguros, storage privado, webhook, hierarquia
@@ -177,6 +203,9 @@ skills/auditoria-seguranca/
     ├── alvos-visitante.sql      ← lista o que o visitante alcança
     ├── conferir-endpoints.mjs   ← confere endpoints com tokens falsos (antes e depois de publicar)
     ├── deno-check-todas.sh      ← erros de tipo em todas as Edge Functions
+    ├── montar_prova.py          ← monta a prova SQL (modo viva = falha antes, modo nova = passa depois)
+    ├── modelo-prova.sql         ← esqueleto da prova: usuários de mentira, conferências, PROVA_FALHOU/PROVA_OK
+    ├── trava-colunas-com-grant.test.ts ← teste que barra coluna nova sem grant e grant da tabela inteira
     └── procurar-segredos.sh     ← chaves no código e no histórico do git (diz se o JWT é público ou de serviço)
 prompts/
 ├── claude-code.md               ← como pedir no Claude Code

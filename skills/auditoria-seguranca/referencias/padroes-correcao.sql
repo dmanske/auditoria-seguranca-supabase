@@ -227,3 +227,180 @@ alter view public.minha_view set (security_invoker = true);
 --                                                         where name = 'INTERNAL_TRIGGER_SECRET')));
 -- $$;
 -- revoke all on function public.cron_chamar_edge(text) from public, anon, authenticated;
+
+
+-- =====================================================================================================
+-- Acrescentados na rodada de 18/12/2026 (GUIA_COMPLETO.md, grupo G)
+-- =====================================================================================================
+
+-- §13. Permissão por coluna: todas as colunas MENOS a de segredo (G1, G3, G4) -----------------------------
+-- A RLS escolhe LINHAS; o grant por coluna escolhe COLUNAS. Monte a lista pelo catálogo (não à mão), para
+-- não esquecer coluna. ATENÇÃO: coluna nova nessas tabelas precisa de "grant select (coluna) ... to authenticated"
+-- NA MESMA MIGRAÇÃO que a cria; senão a tela para de carregar ("permission denied for column"). Use a trava
+-- scripts/trava-colunas-com-grant.test.ts.
+do $colunas$
+declare
+  t text; v_cols text;
+begin
+  foreach t in array array['documentos', 'cancelamentos'] loop            -- <-- suas tabelas
+    select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into v_cols
+      from information_schema.columns
+     where table_schema = 'public' and table_name = t and column_name <> 'token';   -- <-- a coluna escondida
+    execute format('revoke select on public.%I from authenticated, anon', t);
+    execute format('grant select (%s) on public.%I to authenticated', v_cols, t);
+  end loop;
+end
+$colunas$;
+
+-- Se a tela também GRAVA a tabela, o mesmo vale para insert/update (e a coluna de segredo fica só para o servidor):
+-- revoke insert, update on public.canais_mensagem from authenticated;
+-- grant insert (colunas_sem_o_segredo) on public.canais_mensagem to authenticated;
+-- grant update (colunas_sem_o_segredo) on public.canais_mensagem to authenticated;
+
+-- Visitante: tira também o que sobrou solto na tabela
+revoke insert, update, delete on public.documentos from anon;
+
+-- UPDATE só das colunas que a tela usa + política que só aceita a transição de estado desejada (G4)
+drop policy if exists cancelamentos_update_auth on public.cancelamentos;
+revoke insert, update on public.cancelamentos from authenticated;
+grant update (status, updated_at) on public.cancelamentos to authenticated;
+create policy cancelamentos_tela_cancela on public.cancelamentos for update to authenticated
+  using ((select public.user_has_permission('financeiro_editar')) and status in ('pendente', 'enviado', 'expirado'))  -- de onde pode sair
+  with check (status = 'cancelado');                                                                                   -- para onde pode ir
+
+-- Conferência no fim da migração: FALHA a migração se a correção não pegou
+do $conf$
+begin
+  if has_column_privilege('authenticated', 'public.documentos', 'token', 'SELECT') then
+    raise exception 'o código do link ainda é legível por authenticated';
+  end if;
+  if not has_column_privilege('authenticated', 'public.documentos', 'status', 'SELECT') then
+    raise exception 'a tela perdeu uma coluna que usa';
+  end if;
+end
+$conf$;
+
+
+-- §14. Função que entrega o link só a quem tem a caixa certa e registra quem pegou (G1) ---------------------
+create or replace function public.documento_links(p_ids uuid[], p_motivo text)
+returns table (id uuid, token uuid)
+language plpgsql
+security definer
+set search_path to 'public', 'pg_temp'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  v_nome text;
+begin
+  if v_uid is null or not public.user_has_permission('documentos_ver_link') then        -- <-- a caixa certa
+    raise exception 'Sem permissão para pegar o link do documento.' using errcode = '42501';
+  end if;
+  if p_motivo is null or p_motivo not in ('copiar', 'abrir', 'enviar', 'envio_massa') then   -- lista FECHADA
+    raise exception 'Motivo inválido: %', coalesce(p_motivo, '(vazio)') using errcode = '22023';
+  end if;
+  if coalesce(cardinality(p_ids), 0) = 0 then return; end if;
+  if cardinality(p_ids) > 500 then
+    raise exception 'No máximo 500 documentos por vez.' using errcode = '22023';
+  end if;
+  v_nome := public.nome_usuario_logado();                                               -- <-- sua função de nome
+  -- trilha: ANTES de devolver (o registro vale mesmo se a mensagem não sair)
+  insert into public.documentos_auditoria (documento_id, evento, dados)
+  select d.id, 'link_entregue_equipe',
+         jsonb_build_object('motivo', p_motivo, 'usuario_id', v_uid, 'usuario_nome', v_nome, 'timestamp', now())
+    from public.documentos d where d.id = any (p_ids);
+  return query select d.id, d.token from public.documentos d where d.id = any (p_ids);
+end;
+$function$;
+
+-- A função nasce com EXECUTE para PUBLIC: revogue de PUBLIC (não só de authenticated) e conceda de volta só o necessário
+revoke all on function public.documento_links(uuid[], text) from public, anon;
+grant execute on function public.documento_links(uuid[], text) to authenticated, service_role;
+
+
+-- §15. Marca da transação: deixar a função interna passar por uma trava nova (G8) -----------------------------
+-- A trava recusa a forma "credito" para quem está logado, EXCETO quando a chamada vem da função do sistema que
+-- a usa por dentro. O "true" do set_config limita a marca a esta transação; o cliente NÃO consegue pôr a marca
+-- pela API (o PostgREST só repassa configurações request.*). Use um prefixo próprio (app.*).
+--
+-- Na função interna (ex.: usar_credito_nas_parcelas), em volta da chamada:
+--   perform set_config('app.credito_pela_funcao', '1', true);
+--   perform public.registrar_pagamento_parcela(...);
+--   perform set_config('app.credito_pela_funcao', '', true);
+--
+-- Na trava (ex.: dentro de registrar_pagamento_parcela):
+--   if auth.uid() is not null and public.forma_e_credito(v_forma)
+--      and coalesce(current_setting('app.credito_pela_funcao', true), '') <> '1' then
+--     raise exception 'Escolha a forma do pagamento (crédito só pelo uso do crédito).' using errcode = '42501';
+--   end if;
+--
+-- Trocar o texto de uma função VIVA por substituição (preserva mudanças de outras migrações) e RECUSAR se o
+-- trecho não existir ou aparecer mais de uma vez:
+do $troca$
+declare
+  v_def text;
+  v_de text := 'if auth.uid() is not null and public.forma_e_credito(v_forma) then';
+  v_para text := 'if auth.uid() is not null and public.forma_e_credito(v_forma)
+     and coalesce(current_setting(''app.credito_pela_funcao'', true), '''') <> ''1'' then';
+begin
+  select pg_get_functiondef(p.oid) into v_def from pg_proc p
+   where p.proname = 'registrar_pagamento_parcela' and p.pronamespace = 'public'::regnamespace;
+  if position('app.credito_pela_funcao' in v_def) = 0 then                               -- idempotente
+    if position(v_de in v_def) <> 0 and (length(v_def) - length(replace(v_def, v_de, ''))) = length(v_de) then
+      execute replace(v_def, v_de, v_para);
+    else
+      raise exception 'registrar_pagamento_parcela está diferente do esperado (nada foi aplicado)';
+    end if;
+  end if;
+end
+$troca$;
+
+
+-- §16. Documento "rascunho": fora da fila até a operação confirmar (G12) ---------------------------------------
+-- 1) a situação nova
+alter table public.cancelamentos drop constraint if exists cancelamentos_status_check;
+alter table public.cancelamentos add constraint cancelamentos_status_check
+  check (status = any (array['rascunho', 'pendente', 'enviado', 'aceito', 'expirado', 'cancelado']));
+-- 2) a tela, as listas, as funções de ficha e a que entrega o link ignoram rascunho: acrescente
+--    "and status <> 'rascunho'" em cada policy e função que lê o documento.
+-- 3) a fila RECUSA rascunho (mesmo se alguém tentar pôr à mão): na função que enfileira,
+--    if not exists (select 1 from public.cancelamentos where id = p_id and status in ('pendente','enviado','expirado')) then
+--      raise exception 'Documento não está pronto para envio.'; end if;
+-- 4) a operação libera na MESMA transação: update ... set status = 'pendente' where id = p_doc and status = 'rascunho';
+--    e só então põe na fila.
+-- 5) operação recusada: a tela chama esta função, que só cancela rascunho
+create or replace function public.descartar_rascunho_cancelamento(p_id uuid)
+returns void language plpgsql security definer set search_path to 'public', 'pg_temp' as $function$
+begin
+  if auth.uid() is null or not public.user_has_permission('financeiro_editar') then
+    raise exception 'Sem permissão para descartar o rascunho.' using errcode = '42501';
+  end if;
+  update public.cancelamentos set status = 'cancelado', updated_at = now() where id = p_id and status = 'rascunho';
+end $function$;
+revoke all on function public.descartar_rascunho_cancelamento(uuid) from public, anon;
+grant execute on function public.descartar_rascunho_cancelamento(uuid) to authenticated, service_role;
+-- 6) limpeza diária do que sobrar (a operação nunca foi gravada)
+create or replace function public.cancelamentos_cancelar_rascunhos_velhos()
+returns integer language plpgsql security definer set search_path to 'public', 'pg_temp' as $function$
+declare v_n integer;
+begin
+  update public.cancelamentos set status = 'cancelado', updated_at = now()
+   where status = 'rascunho' and created_at < now() - interval '1 day';
+  get diagnostics v_n = row_count;
+  return v_n;
+end $function$;
+revoke all on function public.cancelamentos_cancelar_rascunhos_velhos() from public, anon, authenticated;
+-- select cron.schedule('cancelamentos_cancelar_rascunhos_velhos', '30 3 * * *', 'select public.cancelamentos_cancelar_rascunhos_velhos()');
+
+
+-- §17. Visão só de leitura e função que revoga o que ninguém deve chamar (G5, G6) ------------------------------
+revoke insert, update, delete on public.v_canais_basicos from authenticated, anon;       -- visão que roda como dono
+-- Operação de dinheiro em vários pedaços: os pedaços viram só do servidor (note o "public": PUBLIC concede EXECUTE por padrão)
+revoke all on function public.creditar_desistencia(uuid, numeric) from public, anon, authenticated;
+grant execute on function public.creditar_desistencia(uuid, numeric) to service_role;
+do $conf$
+begin
+  if has_function_privilege('authenticated', 'public.creditar_desistencia(uuid, numeric)', 'execute') then
+    raise exception 'o pedaço da desistência ainda é executável por authenticated (EXECUTE herdado de PUBLIC?)';
+  end if;
+end
+$conf$;

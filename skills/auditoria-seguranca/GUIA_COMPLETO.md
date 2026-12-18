@@ -21,6 +21,7 @@ páginas públicas para clientes, pagamentos, WhatsApp, contratos, arquivos priv
 7. [Incidentes reais e lições](#parte-7--incidentes-reais-e-lições)
 8. [Checklist final](#parte-8--checklist-final)
 9. [Vazamento pelo navegador: abas Rede, Console e Aplicação (F12)](#parte-9--vazamento-pelo-navegador-abas-rede-console-e-aplicação-f12)
+10. [Método de trabalho: da varredura à prova (rodada de 18/12/2026)](#parte-10--método-de-trabalho-da-varredura-à-prova-rodada-de-18122026)
 
 Arquivos de apoio (mesma pasta): `referencias/consultas.sql`, `referencias/padroes-correcao.sql`,
 `referencias/pecas-de-codigo.md`, `referencias/ferramentas.md`, `scripts/`.
@@ -631,6 +632,230 @@ Formato de cada item: **Em palavras simples** → **Como achar** → **Como corr
 - **Caso real:** um teste do modo automático disparou 17 mensagens reais.
 - **Regra:** nunca chamar endpoint de envio em lote contra produção; use modo manual com id de teste, instância de simulação ou desligue o cron.
 
+### Grupo G — Rodada de 18/12/2026: segredos em coluna, dinheiro em vários passos e travas que quebram o legítimo
+
+Aprendizados de uma varredura real com 73 achados (nenhum crítico, 47 médios, 26 baixos), corrigidos em 7 lotes, cada
+um com prova que falha antes e passa depois (ver Parte 10). Todos os exemplos usam nomes inventados.
+
+#### G1. Código de link de assinatura legível pela equipe toda
+- **Em palavras simples:** o link que o cliente usa para assinar (`/documento/<código>`) é uma **credencial portadora**:
+  quem tem o código entra. Se a coluna do código é legível por todo funcionário, e o funcionário também vê o CPF do
+  cliente (que o link pede), ele assina **no lugar** do cliente.
+- **Exemplo:** o Pedro, que só tem a caixa "Ler QR Code", lista os documentos pendentes, copia o código do link do
+  João, abre o link, digita o CPF do João (que ele vê na ficha) e assina um contrato de R$ 4.500,00 como se fosse o João.
+- **Como achar:** consultas.sql §16 (coluna com nome de token/código legível por `authenticated`) e §13 (colunas
+  sensíveis por nome). No código: `grep -rn "select('\*')\|\.token" src/` em telas de documentos.
+- **Como corrigir (padrão):** (1) permissão **por coluna**: `revoke select on tabela from authenticated, anon` e
+  `grant select (todas as colunas menos token)`, montado por um bloco `DO` com `information_schema.columns` (padroes-correcao.sql §13);
+  (2) o código sai **só** por uma função `security definer` que confere a permissão certa (ex.: a caixa "Contratos"),
+  recusa motivo fora de uma lista fechada (copiar, abrir, enviar, envio em massa) e **grava na trilha** quem pegou o
+  link e para quê (padroes-correcao.sql §14); (3) o PDF do documento assinado é pedido pelo **id do documento**, não pelo código.
+- **Como confirmar:** usuário de mentira sem a caixa: `select token` dá 42501 e a função recusa; com a caixa: a função
+  devolve o código certo e a trilha ganha uma linha com o nome. Modelo em `scripts/modelo-prova.sql`.
+- **Armadilha 1:** **coluna nova** nessas tabelas precisa de `grant select (coluna)` **na mesma migração**; senão a
+  tela de documentos para de carregar com "permission denied for column". Trava: `scripts/trava-colunas-com-grant.test.ts`,
+  que lê as migrações, **ignora comentário SQL**, barra `grant select on <tabela>` inteira e `grant ... on all tables in schema public`.
+- **Armadilha 2:** não troque os códigos já enviados: o cliente que recebeu o link no WhatsApp ficaria com um link
+  que não abre. A correção muda **quem consegue ler** o código daqui em diante.
+- **Armadilha 3:** outras telas e funções podem devolver o código sem você ver (a ficha do cliente, uma função de
+  listagem). Procure todo `select token`/`c.token` e devolva nulo onde não for preciso. E quem tem a caixa certa
+  continua pegando o link: o que segura é a **trilha** e a confirmação que o cliente recebe depois de assinar.
+
+#### G2. Link guardado inteiro numa fila de envio ou registro de mensagens
+- **Em palavras simples:** a tela monta a mensagem com o link e a grava numa fila que a equipe lê. Fechou a leitura da
+  coluna do código, mas o link inteiro continua ali, dentro do texto.
+- **Exemplo:** depois do primeiro envio em massa, o Pedro (sem a caixa Contratos) abre a fila e lê
+  "Olá João, assine em https://site/documento/9f2c…".
+- **Como achar:** procure telas e funções que montam o link e gravam em tabela de fila, histórico ou log
+  (`grep -rn "/documento/" src/ supabase/`), e leia a tabela como funcionário sem a caixa.
+- **Como corrigir:** a tela grava um **marcador** (`/documento/{{LINK_DOCUMENTO}}`) e o **servidor** (que lê o código
+  com a chave de serviço) troca o marcador pelo código na hora de mandar (pecas-de-codigo.md §16).
+- **Como confirmar:** teste que exige a fila sem o código (falha com o código antigo) e leitura da tabela como
+  funcionário comum só mostrando o marcador.
+- **Armadilha:** mensagens antigas que já estão na fila com o link dentro continuam saindo; só as novas ficam limpas.
+  Esta falha costuma ser achada só na **revisão independente**, não na varredura.
+
+#### G3. Segredo dentro de coluna jsonb de configuração
+- **Em palavras simples:** numa coluna `configuracoes` (jsonb) mora de tudo: chave do número de WhatsApp, senha do
+  aviso de mensagem recebida, endereço do servidor. Quem só **visualiza** lê a chave; quem só **edita** troca o endereço
+  do servidor por um site seu, e a próxima mensagem do sistema leva a chave para lá.
+- **Exemplo:** a Carla, só com "Ver instâncias", lê a chave do número da empresa e, de casa, desconecta o número ou
+  manda mensagem como se fosse a empresa. A Marta, com "Editar instâncias", troca `server_url` por `https://meu-site`.
+- **Como achar:** consultas.sql §17 (colunas jsonb com chaves de nome token/chave/secret/url dentro) e
+  `select configuracoes from ... limit 1` olhando só os **nomes** das chaves (`jsonb_object_keys`), nunca os valores.
+- **Como corrigir:** permissão por coluna para **select, insert e update**, todas as colunas **menos** a do segredo;
+  as telas leem uma **visão resumida** (só o que a tela precisa, sem o segredo); só o servidor lê e grava a coluna
+  (padroes-correcao.sql §13). Bloco de conferência no fim da migração com `has_column_privilege` que **falha a migração**
+  se sobrar acesso.
+- **Como confirmar:** usuário de mentira: `select`, `insert` e `update` da coluna dão 42501; a tela que lista os
+  números continua carregando pela visão.
+- **Armadilha:** quem só envia mensagem (sem caixa de instâncias) passa a ver a lista de números **vazia** se a leitura
+  da tabela pedia essas caixas: a visão tem de abrir para a equipe ativa. As chaves já salvas não mudam (trocar
+  obrigaria a reconectar). Painéis antigos que mostravam a chave na tela ou no endereço do aviso são apagados.
+
+#### G4. Política de UPDATE larga em documento assinado
+- **Em palavras simples:** a regra de linha deixa quem tem uma caixa de dinheiro alterar **qualquer coluna** do
+  documento: marcar como "aceito", trocar a imagem da assinatura ou trocar o código do link para um código conhecido.
+- **Exemplo:** a Ana, com "Editar financeiro", faz `update` no cancelamento do cliente João: `status = 'aceito'`, e o
+  documento aparece como assinado sem o João ter visto.
+- **Como achar:** consultas.sql §18 (policies de UPDATE sem `with_check`, ou com `with_check` que não limita a coluna
+  de situação) e `has_column_privilege('authenticated', 'tabela', 'status', 'UPDATE')`.
+- **Como corrigir:** `revoke update` da tabela e `grant update` **só das colunas que a tela usa** (ex.: situação e data
+  de alteração) + uma política que permite **só a transição de estado que a tela faz** (ex.: `pendente` → `cancelado`),
+  com `USING` olhando a situação de antes e `WITH CHECK` a de depois (padroes-correcao.sql §13). Criar e assinar
+  ficam só com as funções do servidor.
+- **Como confirmar:** usuário de mentira tenta `aceito`, tenta trocar o código, e tenta a transição permitida (esta
+  tem de continuar funcionando: ver G8).
+- **Armadilha:** `WITH CHECK` ausente deixa "reatribuir" a linha; sem a permissão por coluna, a política sozinha não
+  impede de trocar o código do link.
+
+#### G5. Visão gravável que roda como dono, e visões `security_invoker` que leem tabela restrita
+- **Em palavras simples:** (a) uma visão simples de uma tabela aceita `update` e roda **com o poder do dono do banco**,
+  pulando as regras da tabela; (b) o contrário: uma visão `security_invoker` lê tabelas que você acabou de restringir,
+  e o **total muda sem aviso** para quem perdeu a leitura.
+- **Exemplo:** (a) o Paulo, só com "Ver viagens", manda `PATCH` na visão de canais com `ativo=false` e para o envio de
+  cobranças da empresa toda. (b) O painel do Carlos mostrava "R$ 3.781,00 a pagar"; depois de restringir a tabela de
+  custos, mostra "R$ 0,00" e ninguém percebe.
+- **Como achar:** consultas.sql §19: `pg_class.reloptions` (visão sem `security_invoker=true` roda como dono),
+  `information_schema.view_table_usage` (que tabelas cada visão lê), `has_table_privilege` (quem escreve na visão)
+  e `information_schema.views.is_updatable`.
+- **Como corrigir:** visão só de leitura (`revoke insert, update, delete`); quando a tela precisa de **resumo** de dado
+  restrito, use **função `security definer`** que confere a permissão e devolve só o necessário (e não visão).
+- **Como confirmar:** `PATCH` na visão dá 42501; **prova de "antes = depois"**: some os valores que a tela mostra antes e
+  depois da restrição (ex.: "22 valores somando 3781.00 nos dois") para provar que nada mudou para quem tem permissão.
+- **Armadilha:** antes de fechar a escrita, procure quem grava na visão (nenhuma tela, de preferência). E a visão de
+  leitura que a **equipe toda** usa precisa continuar aberta à equipe ativa, sem o segredo.
+
+#### G6. Operação de dinheiro feita em vários pedidos da tela
+- **Em palavras simples:** desistência, transferência de viagem e cancelamento de aditivo são feitos pela tela em
+  vários pedidos seguidos (estornar a venda, dar o crédito, apagar os pagamentos, tirar o passageiro). Cada pedido é uma
+  função que aceita chamada direta, então dá para chamar **um pedaço sozinho**; e um erro no meio deixa **meio feito**.
+- **Exemplo:** o Bruno, com "Remover passageiro", chama só o passo "dar o crédito da desistência": a Marta, que pagou
+  R$ 1.000,00, ganha R$ 1.000,00 de crédito **e continua na viagem** com os pagamentos registrados. Outro caso: o
+  funcionário desiste da Marta, o passo 3 estorna a venda e o passo 4 falha (só administrador cria o débito do
+  vendedor): ficou a venda estornada, a Marta na viagem e nenhum crédito.
+- **Como achar:** no código da tela, a sequência de `await supabase.rpc(...)` / `.from().update()` de uma única ação;
+  no banco, as funções que mexem em saldo/crédito e podem ser chamadas por `authenticated` (consultas.sql §3 e §21).
+- **Como corrigir:** **uma função só** (`desistir_passageiro(p_dados)`), tudo ou nada, que **calcula no banco** o que a
+  tela só escolhe (a tela manda só as escolhas: passageiro, motivo, destino do dinheiro); a regra do cálculo (ex.: a
+  multa) passa a existir **uma vez só**, no banco, e a prévia da tela, o documento e a gravação usam a mesma. Os
+  pedaços viram **só do servidor**.
+- **Como confirmar:** a prova chama o pedaço direto e espera "sem permissão"; chama a função inteira e confere o saldo,
+  os pagamentos e o passageiro; e faz a função falhar no meio de propósito para ver que nada ficou gravado.
+- **Armadilha 1 (a mais traiçoeira):** no Postgres a função **nasce com EXECUTE para PUBLIC**. `revoke ... from
+  authenticated` **não fecha**, porque `authenticated` herda de PUBLIC. Use `revoke all on function ... from public, anon,
+  authenticated` e confira com `has_function_privilege('authenticated', 'public.f(...)', 'execute')` (deve dar `false`).
+- **Armadilha 2:** outras funções (ex.: um "gravar uma vez" genérico) podem chamar os pedaços; tirar a permissão direta
+  não basta se um atalho ainda passa. Procure todos os chamadores (consultas.sql §14).
+- **Armadilha 3:** com a função única, a mensagem de "meio feito" some da tela; erro agora é "não gravou nada", com o motivo.
+- **Armadilha 4:** caixa de dinheiro "pequena" (ex.: remover passageiro) ainda apagava pagamento e passageiro **direto
+  na tabela**, e o gatilho devolvia o crédito. Fechar a função não basta: feche também o apagar direto.
+
+#### G7. Preço vindo da tela aceito pelo servidor
+- **Em palavras simples:** o servidor confere a conta que a tela mandou, mas **não** confere os números de entrada
+  (preço do passeio, valor do upgrade, quanto pode sair para crédito).
+- **Exemplo:** a Ana pagou R$ 300,00 de passeio e R$ 150,00 de troca de setor. O Carlos manda a transferência com o
+  passeio a R$ 0,00 e o upgrade a R$ 0,00: para o banco, a Ana não deve mais nada, e os R$ 450,00 pagos "sobram" e
+  viram crédito. Ela mantém o passeio e o setor **e** ganha R$ 450,00.
+- **Como achar:** em toda função que recebe um `jsonb` da tela, procure valores em reais, quantidade e preço vindo
+  de dentro do `p_dados` e usados em conta sem leitura no catálogo (`pg_get_functiondef` + olhar).
+- **Como corrigir:** o servidor **lê o preço no destino** (catálogo de passeios, setores da viagem de destino) e **recusa
+  se vier diferente** ("O preço do passeio X no plano (R$ 0,00) não é o do destino (R$ 300,00). Recarregue a tela.");
+  o valor que sai para crédito/reembolso é **limitado à sobra real** (o que foi pago menos o que é devido no destino).
+- **Como confirmar:** a prova manda preço zero e espera recusa; manda o caso legítimo (passeio de R$ 250,00 onde ele
+  pagou R$ 300,00: sobram R$ 50,00 para o crédito) e espera aceitar com a mesma sobra.
+- **Armadilha:** o desconto pós-venda que já virou crédito não pode contar **de novo** como sobra (a sobra do banco
+  tem de ser igual à da tela: pago menos devido). E valores de um passageiro não podem "vazar" para o próximo do lote
+  (zere as variáveis por passageiro).
+
+#### G8. Trava nova que quebra um caminho legítimo do próprio sistema
+- **Em palavras simples:** você fecha uma porta (ex.: "pessoa logada não pode gravar pagamento com a forma `crédito`")
+  e, sem querer, fecha também o botão do sistema que usa **a mesma função por dentro**.
+- **Exemplo:** o passageiro tem R$ 200,00 de crédito e parcelas em aberto. A trava nova recusa a forma "crédito" para
+  qualquer pessoa logada; o botão "Usar crédito" chama a mesma função **com a pessoa logada** e passa a responder
+  "Escolha a forma do pagamento" sem pagar nada. Foi achado **depois** da revisão, em teste de tela.
+- **Como achar:** para cada trava nova, liste os **chamadores legítimos** da função/tabela (consultas.sql §14 e `grep`
+  no front e nas funções), antes de publicar.
+- **Como corrigir (marca da transação):** a função interna põe uma marca **só em volta da chamada interna**
+  (`perform set_config('app.credito_pela_funcao', '1', true);` antes e `'' ` depois; o `true` limita à transação) e a
+  trava passa se a marca estiver ligada (padroes-correcao.sql §15).
+- **Por que o cliente não consegue forjar:** o PostgREST só repassa configurações `request.*` vindas do pedido; uma
+  chamada de `set_config` com outro prefixo não pode ser feita pela API. Use um prefixo próprio (`app.` ou o nome do projeto).
+- **Como confirmar:** a prova tem **dois lados**: o caminho de fora continua **recusado** e o caminho de dentro (o
+  botão) continua **funcionando**.
+- **Lição:** toda trava nova precisa de prova do **caminho legítimo**, não só do ataque. E quando trocar o texto de uma
+  função viva, troque por substituição do trecho (`replace` sobre `pg_get_functiondef`) **recusando se o trecho não
+  existir ou aparecer duas vezes**, para não apagar mudanças de outra pessoa.
+
+#### G9. Caminho de arquivo com `..` numa referência `bucket:caminho`
+- **Em palavras simples:** o servidor baixa um arquivo com a chave de serviço a partir de uma referência que a equipe
+  grava, e confere só que "começa pela pasta certa". `pasta-certa/../backups/arquivo` passa na conferência e baixa o
+  backup.
+- **Exemplo:** a Carla, com uma caixa de automação, grava uma mensagem com `privado:comprovantes/../backups/banco.zip`;
+  o servidor baixa o backup do banco e o copia para uma pasta que a equipe lê.
+- **Como achar:** `grep -rn "createSignedUrl\|\.download(" supabase/functions` e veja se o caminho passa por uma função de
+  validação **antes** (ver também D6).
+- **Como corrigir:** recusar `..`, `.`, `%2e%2e` (e variações `%2E`, `.%2e`), barra invertida, caminho absoluto, segmento
+  vazio e decodificação que muda o caminho; formato fechado e lista fechada de buckets (pecas-de-codigo.md §7).
+- **Como confirmar:** teste com os 6 ataques (`a/../b`, `%2e%2e/x`, `.%2e/x`, `a\..\b`, `/abs`, `a//b`) e o arquivo legítimo
+  continua baixando.
+
+#### G10. Marcação de botão injetada por dado do cliente
+- **Em palavras simples:** a mensagem usa colchetes para criar botão (`[botao:Pagar|https://…]`). O **nome do cliente**
+  é trocado dentro do texto; se o nome tiver colchetes, vira botão de verdade.
+- **Exemplo:** o cliente se cadastra como `[botao:Pagar|https://golpe.exemplo] Silva`. Todo lembrete e contrato enviado
+  com o nome dele sai do número da empresa com um **botão falso "Pagar"** (ver D5, que é o caso geral).
+- **Como achar:** toda função que troca variáveis em modelo de mensagem (`{{nome}}`, `{nome}`) e cada lugar que monta
+  mensagem por texto (confirmação de compra, lembrete, distrato), no servidor **e** na cópia do navegador.
+- **Como corrigir:** **tirar `[` e `]` de todo valor trocado** no texto, em todas as cópias da função; só o **modelo
+  escrito pelo administrador** cria botão.
+- **Como confirmar:** teste com nome, presenteado, item e adversário contendo `[botao:…]`: o texto final não tem o
+  colchete; o botão que está no modelo continua.
+- **Armadilha:** a mesma função existe em duas cópias (servidor e navegador) e em mais de um fluxo (confirmação de
+  compra online); ache todas.
+
+#### G11. Contador de tentativas sem trava de linha
+- **Em palavras simples:** a função lê o contador, soma 1 e grava. Cem pedidos **ao mesmo tempo** leem o mesmo valor
+  e contam como **uma** tentativa. E o bloqueio é sempre o mesmo (10 minutos): dá para tentar de novo.
+- **Exemplo:** com o link do contrato e os 6 primeiros dígitos do CPF do João, sobram 1.000 chutes; 50 chutes
+  simultâneos contam como 1 erro e o bloqueio nunca chega.
+- **Como achar:** funções de conferência de identidade (`validar_cpf...`, `validar_codigo...`) com `select ... into`
+  seguido de `update ... set tentativas = tentativas + 1` **sem** `FOR UPDATE`.
+- **Como corrigir:** `select ... for update` da linha **no começo** da conferência (os pedidos simultâneos entram em
+  fila) e **bloqueio que cresce** a cada erro (dobra a partir do 3º erro) **até um teto** (ex.: 1 hora).
+- **Como confirmar:** teste com 5 erros seguidos: o bloqueio dobra e para no teto; o acerto zera o contador.
+- **Armadilha:** teto grande demais (24 h) deixa **quem tem o link travar o dono do contrato por um dia**; o teto de
+  1 hora segura o chute e não vira arma contra o cliente. O contador só deve zerar num acerto.
+
+#### G12. Documento que nasce já na fila de envio antes da operação confirmar
+- **Em palavras simples:** o documento (distrato, termo) é criado como "pendente" **antes** do dinheiro ser gravado, e
+  todo "pendente" entra sozinho na fila do WhatsApp. Se a operação for recusada, o cliente recebe o documento de uma
+  coisa que **não aconteceu**.
+- **Exemplo:** a Marta pede para desistir, o distrato nasce pendente e vai para a fila 90 segundos depois; a
+  desistência é recusada por mês fechado; a Marta recebe no WhatsApp "distrato da sua desistência" e liga assustada.
+- **Como achar:** funções e gatilhos que inserem em fila quando `status = 'pendente'` (consultas.sql §22), e a ordem
+  das etapas da operação (documento antes ou depois do dinheiro).
+- **Como corrigir:** nova situação **"rascunho"**: fora da fila, com o link que não abre, fora das listas e das funções
+  de leitura; a operação **libera** (rascunho → pendente) e **põe na fila na mesma transação**; se for recusada, a tela
+  chama uma função que **descarta** só rascunho sem operação gravada; e uma **limpeza diária** (cron) cancela rascunho
+  com mais de 1 dia (padroes-correcao.sql §16).
+- **Como confirmar:** a prova recusa a operação de propósito e confere que a fila ficou vazia; a fila **recusa** documento
+  em rascunho mesmo se alguém tentar pôr à mão.
+- **Armadilha:** todo lugar que lista/lê o documento precisa ignorar rascunho (policy, funções de ficha, função que
+  entrega link); rascunho que sobrou **não pode ser reaproveitado com outra conta** (gere outro).
+
+#### G13. Funções `security invoker` usadas por gatilhos ou telas que leem tabelas restritas
+- **Em palavras simples:** a função roda **com o poder de quem chama**. Depois de restringir uma tabela, o mesmo gatilho
+  ou a mesma tela dá resultado **diferente conforme quem usa** (o dono vê o total, o funcionário vê zero ou erro).
+- **Exemplo:** o gatilho que calcula a comissão lê a tabela de taxas; depois da restrição, a Ana (vendedora) grava a
+  venda e a comissão sai R$ 0,00 em vez de R$ 3,00, **sem erro**.
+- **Como achar:** consultas.sql §20: `pg_proc` com `prosecdef = false` cujo `pg_get_functiondef` cita tabelas restritas
+  (regex com os nomes), e gatilhos que as chamam.
+- **Como corrigir:** decidir função a função: ou `security definer` com `search_path` fixo **e** checagem de quem chama,
+  ou manter `invoker` e conceder a leitura mínima (permissão por coluna) a quem precisa.
+- **Como confirmar:** prova "antes = depois" como em G5, rodando com o papel **de quem usa** (não só com o dono).
+- **Armadilha:** o teste feito como dono (ou `service_role`) **passa sempre**: rode com o papel errado.
+
 ---
 
 ## Parte 5 — Como corrigir sem quebrar: publicação segura
@@ -772,6 +997,13 @@ Sem segredo → recusa. Consulta de permissão falhou → "não". Token inválid
 | Commit levou linhas de outra sessão que dependiam de arquivo não commitado | `tsc` em cópia limpa antes do push |
 | `deno check` revelou aviso ao operador que nunca era enviado | Rode `deno check` nas funções |
 | Scripts do repositório gravavam no projeto de produção com o ref fixo | Scripts leem o `.env` e recusam produção |
+| Link de assinatura legível por todo funcionário (com o CPF que ele também vê, dava para assinar pelo cliente) | Credencial portadora: permissão por coluna + função que entrega e registra quem pegou (G1) |
+| O link também ficava inteiro na fila de envio em massa | Fila com marcador; o servidor troca na hora de enviar (G2). Achado só na revisão independente |
+| Chave do WhatsApp e endereço do servidor dentro de uma coluna de configuração editável | Segredo em coluna própria, permissão por coluna, tela lê uma visão resumida (G3) |
+| Crédito da desistência chamado sozinho: o passageiro ganhava o crédito e continuava na viagem | Operação de dinheiro numa função só, tudo ou nada; `revoke ... from public` (G6) |
+| Transferência aceitava passeio a R$ 0,00 e virava R$ 450,00 de crédito | O servidor lê o preço no destino e limita a saída à sobra real (G7) |
+| Trava nova (proibir a forma "crédito") quebrou o botão "Usar crédito" do próprio sistema | Marca da transação em volta da chamada interna; prova do caminho legítimo (G8) |
+| Distrato nascia pendente e ia para a fila de WhatsApp antes de a desistência ser confirmada | Situação "rascunho", liberada na mesma transação (G12) |
 
 ---
 
@@ -807,6 +1039,17 @@ Copie e marque.
 - [ ] Webhooks: assinatura obrigatória + reconsulta + valor + idempotência
 - [ ] Erros genéricos; log sem dado pessoal
 - [ ] `deno check` sem erros
+
+**Rodada de 18/12/2026**
+- [ ] Nenhuma coluna de credencial (código de link, chave de API, senha de webhook) legível por `authenticated` sem necessidade
+- [ ] Segredo em coluna jsonb de configuração: permissão por coluna e visão resumida para as telas
+- [ ] Link/código nunca gravado inteiro em fila, histórico ou log que a equipe lê (marcador + troca no servidor)
+- [ ] Operação de dinheiro = uma função só, tudo ou nada; pedaços só do servidor (`has_function_privilege` = false para `authenticated`)
+- [ ] Servidor confere preço e valores vindos da tela com o catálogo
+- [ ] Toda trava nova tem prova do ataque **e** do caminho legítimo
+- [ ] Documento que dispara envio nasce "rascunho" até a operação confirmar
+- [ ] Teste de migrações que barra coluna nova sem `grant` e `grant` da tabela inteira
+- [ ] Prova SQL que falhou antes e passou depois, arquivada; produção conferida por leitura de volta
 
 **Páginas públicas**
 - [ ] Token forte, individual ou com prova de identidade
@@ -955,3 +1198,86 @@ pede prova de identidade e não abre dados de outras pessoas.
 - [ ] Console sem dados nem erros internos
 - [ ] Nenhuma requisição para terceiros levando a URL com token
 - [ ] Cabeçalhos: sem `Access-Control-Allow-Origin: *`; `X-Robots-Tag: noindex` nas páginas com link
+
+---
+
+## Parte 10 — Método de trabalho: da varredura à prova (rodada de 18/12/2026)
+
+Como conduzimos uma rodada inteira (73 achados, 7 lotes de correção, várias conversas de IA trabalhando juntas) sem
+quebrar o sistema. O método vale para qualquer projeto.
+
+### 10.1 O caminho, em ordem
+
+1. **Varredura independente.** Um scanner (ex.: o plugin Claude Security, que passa cada achado por verificadores
+   separados) lê o código inteiro e devolve uma lista bruta, geralmente em inglês.
+2. **Fichas em português, com exemplo.** Cada achado vira uma ficha curta: o que é, **um exemplo com pessoa e valor**
+   (a Ana, a Marta, R$ 300,00), quem consegue explorar (que caixa/permissão), onde está e a correção proposta. Sem
+   termo técnico solto: se aparecer "RLS" ou "definer", explique na mesma frase.
+3. **Triagem com o dono.** Três pilhas: **corrigir agora**, **risco aceito** (registrar com as palavras dele e a
+   data, ex.: "vamos deixar com o risco conhecido, não acredito que alguém vá fazer isso") e **deixar de fora** (o
+   dono agindo contra si mesmo, achado que só trava uma página por uma hora). Quem não decide não corrige.
+4. **Lotes.** Agrupe por tema (backup, WhatsApp, crédito, vazamentos de leitura, links de assinatura...). Um lote =
+   uma migração + o código que depende dela + uma prova. Achados que pedem **redesenho** (dinheiro em vários passos)
+   ganham plano próprio, com decisões numeradas (D1, D2...) e exemplos de conta, antes de qualquer código.
+5. **Prova SQL que FALHA antes e PASSA depois** (10.2).
+6. **Conta estragada de propósito** (10.3), quando há dinheiro.
+7. **Revisão independente** por um agente **separado**, que não leu a conversa: ele recebe o commit e tenta derrubar
+   a correção. Na rodada, essa revisão achou 4 problemas reais no primeiro lote e mais um em cada lote seguinte
+   (inclusive o link guardado inteiro na fila, G2, e o botão que parou de funcionar, G8).
+8. **Teste** (unitário e pela tela, no ambiente de teste, nunca em produção com dado real).
+9. **Produção com leitura de volta.** A prova SQL **não roda em produção** (precisa de dados e cria usuários de
+   mentira). Em produção: aplicar a migração com `--dry-run` antes, e depois **ler** o resultado: `has_column_privilege`,
+   `has_function_privilege`, a função existe, a política mudou, a coluna não é legível. Isso fica registrado.
+10. **Documentação** na mesma tarefa: o que mudou, o exemplo, a prova, como reverter e o que **não** foi testado.
+
+### 10.2 A prova que falha antes e passa depois
+
+Um arquivo SQL por migração, com **dois modos** (`scripts/montar_prova.py`):
+
+- **`viva`**: só as conferências, no banco **como está**. Rodada **antes** de aplicar a migração, **tem de dar
+  `PROVA_FALHOU`**, listando o que falhou. Se der OK, a prova não pega o problema: reescreva.
+- **`nova`**: roda a migração **dentro do bloco** e depois as conferências. Tem de dar **`PROVA_OK`**.
+
+Regras do arquivo (modelo: `scripts/modelo-prova.sql`):
+- **Usuários de mentira** (`auth.users` + tabela de permissões) com id fixo e e-mail `.local`; um por perfil
+  (só a caixa errada, a caixa certa, administrador).
+- Para agir como o usuário: `set_config('request.jwt.claims', ..., true)` + `set local role authenticated`; **sempre
+  `reset role` depois**, inclusive no tratamento de erro.
+- **Cada conferência soma a um total** e, se falhar, acrescenta uma linha de texto legível ("o Pedro lê o código do
+  link"); no fim, **uma exceção** `PROVA_FALHOU (de N conferências): ...` ou `PROVA_OK: N conferências passaram; tudo
+  desfeito.`. Como termina em exceção, **tudo é desfeito** (nada fica gravado, nem os usuários de mentira).
+- **Os dois lados:** cada prova de bloqueio tem a prova do **caminho legítimo** (G8).
+- Erro esperado: capture `insufficient_privilege` (42501), `check_violation` e `raise_exception`; erro **inesperado**
+  vira falha com a mensagem.
+- O mesmo arquivo que prova a correção deve ser **rodado de novo** depois das migrações seguintes: uma correção nova
+  pode quebrar a prova antiga (e isso é útil).
+
+### 10.3 Conta estragada de propósito (prova que o teste pega)
+
+Em teste de dinheiro ou de trava: numa **cópia** (ou no bloco), **estrague a conta que o teste protege** (troque `+` por
+`-`, tire o arredondamento, remova o `where` da trava) e veja o teste **falhar**. Se continuar verde, o teste não
+protege nada. Registre: "estraguei X, o teste T falhou". Exemplo: a trava da multa foi trocada por "sempre zero" e a
+prova da desistência acusou a diferença de R$ 300,00.
+
+### 10.4 Várias conversas trabalhando no mesmo projeto
+
+- **Uma conversa revisa e documenta;** as outras corrigem. Quem revisa não é quem escreveu a correção.
+- **Produção, uma etapa de cada vez.** Cada envio de código publica **todas** as telas juntas: uma etapa meio pronta
+  vai junto. Antes de cada etapa em produção: a anterior conferida e a revisão feita.
+- **Migrações de etapas paralelas:** a ordem dos números pode não fechar (a etapa 3 foi aplicada antes da 2). Aplique
+  **por bloco** (a migração pelo SQL direto + `migration repair --status applied`) quando o `db push` quiser aplicar
+  tudo em ordem e arrastaria o que ainda não foi revisado. Confira sempre o `--dry-run`.
+- **Commit só dos seus arquivos** (Parte 5.9): arquivo mexido por duas conversas é conferido linha a linha.
+- **Troca de texto de função viva** (G8): substitua o trecho exato e recuse se não existir ou aparecer duas vezes.
+
+### 10.5 Risco aceito
+
+Registre sempre com: o achado, o exemplo, **o que segura** (a trilha, a confirmação que o cliente recebe), **a trava
+de verdade que ficou de fora** (ex.: um código de 6 números enviado ao WhatsApp do cliente na hora de assinar), a
+**data** e **as palavras do dono**. Revise na próxima rodada.
+
+### 10.6 Trava que impede a falha de voltar
+
+Toda correção de permissão por coluna ganha um **teste que lê as migrações** (`scripts/trava-colunas-com-grant.test.ts`):
+coluna nova sem `grant select (coluna)` na mesma migração, ou `grant` da tabela inteira, **quebra o teste**. É a trava
+que impede que um desenvolvedor, meses depois, devolva o segredo à tela sem perceber.

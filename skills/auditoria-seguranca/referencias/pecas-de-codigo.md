@@ -403,3 +403,129 @@ it('nenhuma função usa CORS *', () => {
   }
 });
 ```
+
+
+---
+
+## §14. Pedir o link na hora, sem a tela ler o código (G1)
+
+A tela **não lê mais** a coluna do código. Cada botão (copiar, abrir, reenviar, envio em massa) pede o link à função
+do banco, que confere a caixa e registra quem pegou. Exemplo: a Renata copia o link do contrato do João; a trilha
+mostra "Link entregue à equipe: Renata (copiar)".
+
+```ts
+import { supabase } from '@/lib/supabase';
+
+export type MotivoDoLink = 'copiar' | 'abrir' | 'enviar' | 'envio_massa';
+
+/** Código do link de cada documento pedido (id -> código). Lança o erro do banco (ex.: sem a caixa certa). */
+export async function pedirCodigosDosLinks(ids: string[], motivo: MotivoDoLink): Promise<Map<string, string>> {
+  const unicos = [...new Set(ids.filter(Boolean))];
+  const mapa = new Map<string, string>();
+  for (let i = 0; i < unicos.length; i += 500) {                       // a função aceita no máximo 500 por vez
+    const { data, error } = await supabase.rpc('documento_links', { p_ids: unicos.slice(i, i + 500), p_motivo: motivo });
+    if (error) throw new Error(error.message);
+    for (const linha of (data ?? []) as Array<{ id: string; token: string }>) mapa.set(linha.id, String(linha.token));
+  }
+  return mapa;
+}
+
+export async function pedirLinkDoDocumento(id: string, motivo: MotivoDoLink): Promise<string> {
+  const codigos = await pedirCodigosDosLinks([id], motivo);
+  const token = codigos.get(id);
+  if (!token) throw new Error('Documento não encontrado.');
+  return `${window.location.origin}/documento/${token}`;
+}
+```
+
+**Armadilhas do front:**
+- O PDF do documento assinado é pedido pelo **id do documento**, nunca pelo código.
+- Telas que já mostravam o código (ficha do cliente, listagens) recebem **nulo** no lugar; procure todo `.token`.
+- Botão "Abrir" vira botão com função (não mais `<a href>` com o código dentro).
+
+## §15. Abrir a aba antes do `await` (o navegador bloqueia janela aberta depois de uma espera)
+
+Como o link agora vem do banco depois de uma espera, o `window.open` feito **depois** dela é bloqueado como
+pop-up. Abra a aba **no clique**, em branco, e preencha quando a resposta chegar; se der erro, feche a aba.
+
+```ts
+export async function abrirLinkDoDocumento(id: string): Promise<void> {
+  const aba = window.open('about:blank', '_blank');                    // no clique, antes de esperar
+  try {
+    const link = await pedirLinkDoDocumento(id, 'abrir');
+    if (aba) { aba.opener = null; aba.location.href = link; }          // sem opener: a página aberta não controla a sua
+    else { window.open(link, '_blank', 'noopener,noreferrer'); }
+  } catch (e) {
+    aba?.close();                                                      // não deixa aba em branco sobrando
+    // mostre o erro (toast) com a mensagem do banco
+  }
+}
+```
+
+## §16. Marcador na fila e troca no servidor (G2)
+
+A fila de envio é lida pela equipe: a tela **nunca** grava o link inteiro nela. Grava um marcador, e o **servidor**
+(chave de serviço) troca pelo código na hora de mandar. O mesmo arquivo puro serve à tela e ao servidor.
+
+```ts
+// _shared/link-documento.ts  (sem Deno.*, para a tela e o servidor usarem o mesmo)
+export const MARCADOR_LINK_DOCUMENTO = '{{LINK_DOCUMENTO}}';
+
+/** Troca o marcador pelo código do link. Sem código, devolve igual (a conferência do link barra o envio). */
+export function trocarMarcadorDoLink(mensagem: string, token: string | null | undefined): string {
+  if (!token) return mensagem;
+  return mensagem.split(MARCADOR_LINK_DOCUMENTO).join(token);
+}
+
+// Tela (envio em massa): grava  `${origem}/documento/${MARCADOR_LINK_DOCUMENTO}`  na fila.
+// Servidor (função que envia): lê o código com a chave de serviço e usa trocarMarcadorDoLink(mensagem, token).
+```
+
+**Teste que trava o jeito antigo:** o teste do envio em massa **exige** que a mensagem gravada na fila **não** contenha
+o código (ele falharia com o código antigo). Mensagens antigas da fila, com o link dentro, continuam saindo.
+
+## §17. Tirar os colchetes de todo valor trocado na mensagem (G10)
+
+```ts
+/** Valor vindo de cliente/cadastro: sem [ e ], para não virar botão "[botao:Texto|https://...]". */
+const semMarcacao = (v: unknown) => String(v ?? '').replace(/[\[\]]/g, '');
+
+export function trocarVariaveis(modelo: string, valores: Record<string, unknown>): string {
+  return modelo.replace(/\{\{(\w+)\}\}/g, (_m, chave) => semMarcacao(valores[chave]));
+}
+// O botão escrito no MODELO (pelo administrador) continua: só o que vem do cliente perde os colchetes.
+// Aplique em TODAS as cópias (servidor e navegador) e em todos os fluxos (lembrete, contrato, confirmação de compra).
+```
+
+## §18. Caminho de arquivo `bucket:caminho` sem `..` (G9)
+
+```ts
+/** Recusa .., ., %2e%2e (e variações), barra invertida, caminho absoluto e segmento vazio. */
+export function caminhoSeguro(caminho: string): boolean {
+  let decodificado = caminho;
+  try { decodificado = decodeURIComponent(caminho); } catch { return false; }
+  if (decodificado !== caminho && /%[0-9a-f]{2}/i.test(decodificado)) return false;   // dupla codificação
+  if (caminho.includes('\\') || caminho.startsWith('/')) return false;
+  return caminho.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..' && !/^%2e/i.test(seg) && !/%2e/i.test(seg));
+}
+// Testes: 'a/../b', '%2e%2e/x', '.%2e/x', '%2E./x', 'a\\..\\b', '/abs', 'a//b' -> false; 'pasta/arquivo.pdf' -> true.
+```
+
+## §19. Contador de tentativas com trava de linha e bloqueio que cresce (G11)
+
+```sql
+-- No começo da função de conferência (CPF, código): fila para pedidos simultâneos
+select tentativas, bloqueado_ate into v_tent, v_bloq
+  from public.documentos where id = v_id for update;
+if v_bloq is not null and v_bloq > now() then
+  raise exception 'Muitas tentativas. Tente novamente mais tarde.' using errcode = '42501';
+end if;
+-- ... conferência ...
+-- erro: dobra a partir do 3º, com TETO de 1 hora (24 h deixaria quem tem o link travar o dono)
+update public.documentos
+   set tentativas = tentativas + 1,
+       bloqueado_ate = case when tentativas + 1 >= 3
+         then now() + least(interval '1 hour', interval '1 minute' * power(2, tentativas + 1 - 3)) end
+ where id = v_id;
+-- acerto: zera o contador (só aqui).
+```
