@@ -5,7 +5,7 @@
 Este repositório é o roteiro que usamos para auditar e endurecer um sistema real em produção: painel administrativo,
 páginas públicas para clientes (links enviados por WhatsApp), pagamentos por Pix e cartão, contratos com assinatura
 digital, envio de mensagens, arquivos privados e permissões por funcionário. Em duas semanas de trabalho achamos e
-fechamos **dezenas de tipos de falha** (o catálogo tem hoje **78 classes**), de "qualquer pessoa lê todos os clientes" até "um link de recibo vira chave
+fechamos **dezenas de tipos de falha** (o catálogo tem hoje **88 classes**), de "qualquer pessoa lê todos os clientes" até "um link de recibo vira chave
 para a base inteira". Tudo o que aprendemos está aqui, explicado para quem não é técnico e com o código pronto para
 quem é.
 
@@ -72,6 +72,12 @@ Para cada um, o guia explica **em palavras simples**, mostra **como achar**, **c
 ### Novidades (18/12/2026)
 
 Uma varredura real (73 achados, 7 lotes de correção, várias conversas de IA trabalhando juntas) entrou no guia:
+- **Segunda metade da rodada (noite de 18/12):** mais **10 classes** (G14 a G23, de 78 para **88**): arquivo de fora que
+  vira código na origem do sistema (SVG/HTML como "PDF", `javascript:` gravado), pasta de arquivos liberada pela área
+  inteira, usuário mexendo nas próprias permissões, campo sensível mudado direto fora da função oficial, autor e data
+  vindos da tela, trava só na alteração (não na criação), limite contra abuso que vira arma (global, por empresa, por
+  CPF), planilha com fórmula no nome, link da equipe que sai em mensagem automática e função de envio que aceita
+  qualquer destino. E a parte 10.7: agentes em paralelo, juntar o trabalho e publicar sem atropelar outra conversa.
 - **13 classes novas no catálogo** (grupo G, de 65 para **78**): código de link de assinatura legível pela equipe,
   link guardado inteiro numa fila de envio, segredo dentro de coluna de configuração, política de UPDATE larga em
   documento assinado, visão gravável que roda como dono, operação de dinheiro em vários pedidos, preço vindo da tela,
@@ -188,7 +194,7 @@ skills/auditoria-seguranca/
 ├── SKILL.md                     ← roteiro que a IA segue
 ├── GUIA_COMPLETO.md             ← o guia (9 partes):
 │                                   1 conceitos para leigos · 2 as 20 regras de ouro · 3 roteiro da auditoria
-│                                   4 catálogo de 78 falhas (achar / corrigir / confirmar / armadilha)
+│                                   4 catálogo de 88 falhas (achar / corrigir / confirmar / armadilha)
 │                                   5 publicar sem quebrar · 6 padrões aprovados · 7 incidentes reais
 │                                   8 checklist final · 9 vazamento pelo navegador (F12)
 │                                   10 método: da varredura à prova (rodada de 18/12/2026)

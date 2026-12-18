@@ -1,6 +1,6 @@
 ---
 name: auditoria-seguranca
-description: Auditoria e endurecimento de segurança de projetos web com Supabase (Postgres + RLS + Storage + Edge Functions) e front React/Vite/Next na Vercel. Use quando o usuário pedir "auditoria de segurança", "ver se está vazando dado", "revisar segurança", "RLS", "policy", "página pública segura", "link com token", "proteger dados de clientes", "posso colocar em produção?", ou quiser aplicar as correções de segurança de um projeto em outro. Roteiro em fases (só leitura → evidência → plano → correção aprovada → verificação), com consultas SQL, scripts de teste como visitante, catálogo de 78 classes de falha (inclui segredo em coluna, dinheiro em vários passos e trava que quebra o caminho legítimo), método de prova que falha antes e passa depois, e o padrão de correção de cada uma.
+description: Auditoria e endurecimento de segurança de projetos web com Supabase (Postgres + RLS + Storage + Edge Functions) e front React/Vite/Next na Vercel. Use quando o usuário pedir "auditoria de segurança", "ver se está vazando dado", "revisar segurança", "RLS", "policy", "página pública segura", "link com token", "proteger dados de clientes", "posso colocar em produção?", ou quiser aplicar as correções de segurança de um projeto em outro. Roteiro em fases (só leitura → evidência → plano → correção aprovada → verificação), com consultas SQL, scripts de teste como visitante, catálogo de 88 classes de falha (inclui segredo em coluna, dinheiro em vários passos, trava que quebra o caminho legítimo, arquivo que vira código, pasta liberada pela área inteira e limite que vira arma), método de prova que falha antes e passa depois, e o padrão de correção de cada uma.
 ---
 
 # Auditoria de segurança (Supabase + front)
@@ -10,7 +10,7 @@ O material completo (explicado para leigos e com o detalhe técnico) está em `G
 pasta. Leia as partes que a fase pedir; não precisa ler tudo de uma vez.
 
 Arquivos desta skill:
-- `GUIA_COMPLETO.md`: conceitos, roteiro detalhado, catálogo de 78 falhas (com "como achar / como corrigir /
+- `GUIA_COMPLETO.md`: conceitos, roteiro detalhado, catálogo de 88 falhas (com "como achar / como corrigir /
   como confirmar / armadilha"; grupo G = rodada de 18/12/2026), publicação segura, padrões de desenho, incidentes
   reais, checklist final e, na Parte 10, o método de trabalho (varredura, triagem, lotes, prova, revisão).
 - `referencias/consultas.sql`: todas as consultas de diagnóstico (só leitura).
