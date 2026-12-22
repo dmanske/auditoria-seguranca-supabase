@@ -292,7 +292,7 @@ Formato de cada item: **Em palavras simples** → **Como achar** → **Como corr
 - **Como achar:** consultas.sql §2 (policies `anon`/`public` sem nenhuma condição de login, header ou permissão).
 - **Como corrigir:** trocar `TO public` por `TO authenticated` + condição real; o que for público de propósito
   vira lista explícita de colunas (A7) ou função que devolve só o necessário.
-- **Caso real:** uma policy `anon_select_after_insert ... using (true)` deixava qualquer um ler 3.300 clientes (CPF, telefone, e-mail).
+- **Caso real:** uma policy `anon_select_after_insert ... using (true)` deixava qualquer um ler todos os clientes (CPF, telefone, e-mail).
 
 #### A3. Policy "disfarçada" (`IS NOT NULL`)
 - **Em palavras simples:** parece que confere o código do link, mas só confere que *existe* um código, não que é o **seu**.
@@ -1122,7 +1122,7 @@ Sem segredo → recusa. Consulta de permissão falhou → "não". Token inválid
 
 | O que aconteceu | Lição |
 |---|---|
-| Policy `using (true)` expôs 3.300 clientes com CPF, telefone e e-mail | Rode o teste do visitante em todo projeto, hoje |
+| Policy `using (true)` expôs todos os clientes, com CPF, telefone e e-mail | Rode o teste do visitante em todo projeto, hoje |
 | Uma auditoria "OK" testou só o visitante; a função de SQL livre estava aberta para qualquer logado | Teste também como `authenticated` sem permissão |
 | Correções aplicadas direto no painel sumiram na cópia do banco | Tudo vira migration |
 | Teste "217 tabelas devolvem `[]`" passou uma tabela aberta porque estava vazia | Prove com 42501 ou com a policy |
