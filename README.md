@@ -4,7 +4,7 @@
 
 Este repositório é o roteiro que usamos para auditar e endurecer um sistema real em produção: painel administrativo,
 páginas públicas para clientes (links enviados por WhatsApp), pagamentos por Pix e cartão, contratos com assinatura
-digital, envio de mensagens, arquivos privados e permissões por funcionário. Em duas semanas de trabalho achamos e
+digital, envio de mensagens, arquivos privados e permissões por funcionário. Em 12 semanas de trabalho achamos e
 fechamos **dezenas de tipos de falha** (o catálogo tem hoje **88 classes**), de "qualquer pessoa lê todos os clientes" até "um link de recibo vira chave
 para a base inteira". Tudo o que aprendemos está aqui, explicado para quem não é técnico e com o código pronto para
 quem é.
@@ -26,7 +26,7 @@ também **sem IA**, seguindo o guia à mão.
 Exemplos reais do que achamos (todos corrigidos), para você ter ideia do que procurar:
 
 **Dados vazando para quem não tem login**
-- Uma regra do banco "todo mundo vê tudo" deixava qualquer pessoa ler **3.300 clientes** (CPF, telefone, e-mail) usando só a chave pública que está dentro do próprio site.
+- Uma regra do banco "todo mundo vê tudo" deixava qualquer pessoa ler **todos os clientes** (CPF, telefone, e-mail) usando só a chave pública que está dentro do próprio site.
 - Uma página de cliente baixava a **lista inteira de passageiros** (CPF, telefone, nascimento, valores) e filtrava no navegador: bastava abrir o F12 para ver todos.
 - O link de um contrato entregava o **documento inteiro** (com CPF, assinatura e selfie) antes da pessoa digitar o CPF, e continuava funcionando depois de vencido.
 - O **preço de custo** chegava ao navegador do cliente final e revelava a margem.
@@ -158,6 +158,8 @@ Na pasta do seu projeto:
 ```
 Faça uma auditoria de segurança deste projeto usando a skill auditoria-seguranca. Só leitura primeiro.
 ```
+Ou digite `/auditoria-seguranca`.
+
 A IA segue o roteiro (preparar → inventário → banco → teste do visitante → teste por perfil → funções do servidor →
 páginas públicas → navegador → front → segredos → varredura independente → relatório), mostra a evidência de cada
 achado, explica em linguagem simples e **não altera nada sem a sua aprovação**. Outras formas de pedir:
@@ -192,7 +194,7 @@ bash skills/auditoria-seguranca/scripts/deno-check-todas.sh caminho/do/projeto
 instalar.sh                      ← instala a skill e as complementares
 skills/auditoria-seguranca/
 ├── SKILL.md                     ← roteiro que a IA segue
-├── GUIA_COMPLETO.md             ← o guia (9 partes):
+├── GUIA_COMPLETO.md             ← o guia (10 partes):
 │                                   1 conceitos para leigos · 2 as 20 regras de ouro · 3 roteiro da auditoria
 │                                   4 catálogo de 88 falhas (achar / corrigir / confirmar / armadilha)
 │                                   5 publicar sem quebrar · 6 padrões aprovados · 7 incidentes reais
